@@ -51,8 +51,9 @@ summary="$OUT/summary.txt"
 for pkg in $PKGS; do
   name="$(echo "$pkg" | sed 's#^\./##; s#[/.]#_#g')"
   echo "== benchmarking $pkg =="
+  # -o keeps the test binary (which -cpuprofile retains) out of the source tree.
   go test -tags="$TAGS" -run='^$' -bench="$BENCH" -benchmem -count="$COUNT" \
-    -cpuprofile="$OUT/${name}.cpu.prof" -memprofile="$OUT/${name}.mem.prof" \
+    -o "$OUT/${name}.test" -cpuprofile="$OUT/${name}.cpu.prof" -memprofile="$OUT/${name}.mem.prof" \
     "$pkg" >"$OUT/${name}.txt" 2>&1
   rc=$?
   if [ $rc -ne 0 ]; then
