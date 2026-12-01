@@ -92,11 +92,23 @@ func WrapHTTPResponse(resp *http.Response) {
 	resp.Body = reader
 }
 
-// 系统CPU线程数
-var countCPU = runtime.NumCPU()
+// effectiveCPU 返回调度器实际可用的 CPU 预算。
+// runtime.NumCPU 反映宿主机核心数，在设置了 cgroup CPU 配额或显式 MaxCPU/GOMAXPROCS
+// 上限的容器内会偏高，据此选择的压缩级别会在每次响应上消耗掉本不具备的 CPU。
+// GOMAXPROCS(0) 由 Go 的配额感知默认值和节点 MaxCPU 配置维护，是有效的并行预算。
+func effectiveCPU() int {
+	if n := runtime.GOMAXPROCS(0); n > 0 {
+		return n
+	}
+	return runtime.NumCPU()
+}
 
 // GenerateCompressLevel 根据系统资源自动生成压缩级别
 func GenerateCompressLevel(minLevel int, maxLevel int) (level int) {
+	return generateCompressLevel(minLevel, maxLevel, effectiveCPU())
+}
+
+func generateCompressLevel(minLevel int, maxLevel int, countCPU int) (level int) {
 	if countCPU < 16 {
 		return minLevel
 	}

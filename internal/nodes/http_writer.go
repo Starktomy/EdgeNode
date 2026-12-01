@@ -45,10 +45,20 @@ var webPMaxThreads int32 = 1
 var webPIgnoreURLSet = setutils.NewFixedSet(131072)
 
 func init() {
-	webPMaxThreads = int32(runtime.NumCPU() / 4)
-	if webPMaxThreads < 1 {
-		webPMaxThreads = 1
+	// Size the WebP transcoding concurrency cap from the scheduler's effective
+	// CPU budget, not host cores: inside a CPU-limited container runtime.NumCPU
+	// reports the whole machine and would admit several times more concurrent
+	// conversions than the quota, throttling every request. GOMAXPROCS(0) honors
+	// the cgroup quota and the node's MaxCPU setting.
+	webPMaxThreads = webPThreadBudget(runtime.GOMAXPROCS(0))
+}
+
+func webPThreadBudget(countCPU int) int32 {
+	var threads = int32(countCPU / 4)
+	if threads < 1 {
+		threads = 1
 	}
+	return threads
 }
 
 // HTTPWriter 响应Writer
