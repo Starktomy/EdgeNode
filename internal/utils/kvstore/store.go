@@ -156,18 +156,15 @@ func (this *Store) Open() error {
 
 	var opt = &pebble.Options{
 		Logger: NewLogger(),
+		Cache:  sharedBlockCache(),
 	}
 
 	if fsutils.DiskIsFast() {
 		opt.BytesPerSync = 1 << 20
 	}
 
-	var memoryMB = memutils.SystemMemoryGB() * 2
-	if memoryMB > 256 {
-		memoryMB = 256
-	}
-	if memoryMB > 4 {
-		opt.MemTableSize = uint64(memoryMB) << 20
+	if size := memTableBytes(memutils.SystemMemoryBytes()); size > 0 {
+		opt.MemTableSize = size
 	}
 
 	rawDB, err := pebble.Open(this.path, opt)
@@ -182,6 +179,53 @@ func (this *Store) Open() error {
 	})
 
 	return nil
+}
+
+var sharedCacheOnce sync.Once
+var sharedCache *pebble.Cache
+
+// sharedBlockCache returns the one block cache used by every store in the process.
+// Pebble's default is a private 8 MB cache per DB, allocated with C malloc outside the
+// Go heap, so GOMEMLIMIT cannot see or bound it; a node with one disk-cache policy opens
+// 11 stores (10 index shards + default), i.e. ~88 MB of invisible cache. One cache sized
+// from the memory budget bounds that and lets busy stores use what idle ones would pin.
+func sharedBlockCache() *pebble.Cache {
+	sharedCacheOnce.Do(func() {
+		sharedCache = pebble.NewCache(blockCacheBytes(memutils.SystemMemoryBytes()))
+	})
+	return sharedCache
+}
+
+func blockCacheBytes(budget uint64) int64 {
+	const minSize, maxSize = 4 << 20, 256 << 20
+	if budget == 0 {
+		return 8 << 20
+	}
+	var size = int64(budget / 32)
+	if size < minSize {
+		return minSize
+	}
+	if size > maxSize {
+		return maxSize
+	}
+	return size
+}
+
+// memTableBytes returns the memtable size for a store, or 0 for pebble's default (4 MB).
+// Memtables are also C-allocated and each store may hold two, so a sub-GiB budget uses
+// 1 MB; larger budgets keep the previous sizing.
+func memTableBytes(budget uint64) uint64 {
+	if budget > 0 && budget < 1<<30 {
+		return 1 << 20
+	}
+	var memoryMB = int(budget>>30) * 2
+	if memoryMB > 256 {
+		memoryMB = 256
+	}
+	if memoryMB > 4 {
+		return uint64(memoryMB) << 20
+	}
+	return 0
 }
 
 func (this *Store) Set(keyBytes []byte, valueBytes []byte) error {

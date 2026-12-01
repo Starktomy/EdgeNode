@@ -74,7 +74,9 @@ func (this *SQLiteFileListDB) Open(dbPath string) error {
 	var cacheSize = 512
 	var memoryGB = memutils.SystemMemoryGB()
 	if memoryGB >= 1 {
-		cacheSize = 256 * memoryGB
+		// Per connection, C-allocated: 20 DBs x (writer + NumCPU readers) on a small node
+		// would otherwise pin tens of MB that GOMEMLIMIT cannot see.
+		cacheSize = memutils.ScaleDownSubGiB(256 * memoryGB)
 	}
 
 	// write db

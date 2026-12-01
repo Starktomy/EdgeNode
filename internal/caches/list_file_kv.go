@@ -34,7 +34,7 @@ func NewKVFileList(dir string) *KVFileList {
 		memGB = 1
 	}
 	var maxCachePieces = 32
-	var maxCacheItems = memGB << 15
+	var maxCacheItems = memutils.ScaleDownSubGiB(memGB << 15)
 
 	var memCache = ttlcache.NewCache[int64](ttlcache.NewPiecesOption(maxCachePieces), ttlcache.NewMaxItemsOption(maxCacheItems))
 
