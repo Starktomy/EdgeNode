@@ -4,6 +4,9 @@ package memutils
 
 import (
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +15,10 @@ import (
 	"github.com/TeaOSLab/EdgeNode/internal/utils/goman"
 	"github.com/shirou/gopsutil/v3/mem"
 )
+
+// minBudgetBytes is the smallest memory budget EdgeNode will operate against after a
+// co-tenant reservation; an over-large reservation is clamped to keep at least this much.
+const minBudgetBytes = 128 << 20
 
 type memorySnapshot struct {
 	totalBytes     uint64
@@ -68,10 +75,83 @@ func readSystemMemory() (memorySnapshot, error) {
 	if stat.Total == 0 {
 		return memorySnapshot{}, fmt.Errorf("system memory total is unavailable")
 	}
-	return effectiveMemory(memorySnapshot{
+	return applyReservation(effectiveMemory(memorySnapshot{
 		totalBytes:     stat.Total,
 		availableBytes: stat.Available,
-	}), nil
+	})), nil
+}
+
+var reservedMemoryOnce sync.Once
+var reservedMemoryCache uint64
+
+// reservedMemoryBytes is the memory an operator has set aside for co-tenants on the same
+// host — most importantly a BIRD process holding an IPv6 full table on a small node — via
+// EDGE_RESERVED_MEMORY (e.g. "220MB", "0.2GB", or a byte count). Default 0.
+func reservedMemoryBytes() uint64 {
+	reservedMemoryOnce.Do(func() {
+		reservedMemoryCache = parseSizeBytes(os.Getenv("EDGE_RESERVED_MEMORY"))
+	})
+	return reservedMemoryCache
+}
+
+// applyReservation subtracts the co-tenant reservation from a snapshot so that both the
+// Go memory limit and every SystemMemory* sizing caller budget against what is actually
+// available to EdgeNode, not the whole box. The reservation is clamped so the remaining
+// budget never drops below minBudgetBytes.
+func applyReservation(s memorySnapshot) memorySnapshot {
+	return reserveBudget(s, reservedMemoryBytes())
+}
+
+func reserveBudget(s memorySnapshot, reserved uint64) memorySnapshot {
+	if reserved == 0 || s.totalBytes == 0 {
+		return s
+	}
+	var maxReserved uint64
+	if s.totalBytes > minBudgetBytes {
+		maxReserved = s.totalBytes - minBudgetBytes
+	}
+	if reserved > maxReserved {
+		reserved = maxReserved
+	}
+	s.totalBytes -= reserved
+	if s.availableBytes > reserved {
+		s.availableBytes -= reserved
+	} else {
+		s.availableBytes = 0
+	}
+	return s
+}
+
+// parseSizeBytes parses a human size with an optional unit suffix (K/KB/KiB, M/MB/MiB,
+// G/GB/GiB; bare numbers are bytes). It accepts a decimal value (e.g. "0.2GB") and returns
+// 0 for an empty or unparseable input, so a misconfiguration degrades to "no reservation".
+func parseSizeBytes(raw string) uint64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	upper := strings.ToUpper(raw)
+	var multiplier float64 = 1
+	for _, unit := range []struct {
+		suffix string
+		scale  float64
+	}{
+		{"KIB", 1 << 10}, {"MIB", 1 << 20}, {"GIB", 1 << 30},
+		{"KB", 1 << 10}, {"MB", 1 << 20}, {"GB", 1 << 30},
+		{"K", 1 << 10}, {"M", 1 << 20}, {"G", 1 << 30},
+		{"B", 1},
+	} {
+		if strings.HasSuffix(upper, unit.suffix) {
+			multiplier = unit.scale
+			upper = strings.TrimSpace(strings.TrimSuffix(upper, unit.suffix))
+			break
+		}
+	}
+	value, err := strconv.ParseFloat(upper, 64)
+	if err != nil || value <= 0 {
+		return 0
+	}
+	return uint64(value * multiplier)
 }
 
 func init() {
