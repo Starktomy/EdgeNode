@@ -556,7 +556,9 @@ func main() {
 			return
 		}
 
-		err = os.WriteFile(Tea.Root+"/configs/api_node.yaml", configYAML, 0666)
+		// api_node.yaml carries the node's RPC secret; keep it owner-only so
+		// other local users can neither read the credential nor tamper with it.
+		err = os.WriteFile(Tea.Root+"/configs/api_node.yaml", configYAML, 0600)
 		if err != nil {
 			fmt.Println("[ERROR]write config failed: " + err.Error())
 			return
