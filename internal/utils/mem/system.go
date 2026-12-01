@@ -214,3 +214,9 @@ func SystemMemoryBytes() uint64 {
 func AvailableMemoryGB() int {
 	return int(systemMemory.snapshot().availableBytes >> 30)
 }
+
+// AvailableMemoryBytes 返回最近快照中的可用字节数（已扣除 EDGE_RESERVED_MEMORY 预留）。
+// 无法初始化系统内存信息时返回 0，调用方应按“未知”处理而非当作 0 可用。
+func AvailableMemoryBytes() uint64 {
+	return systemMemory.snapshot().availableBytes
+}

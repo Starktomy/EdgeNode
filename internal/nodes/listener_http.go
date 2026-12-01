@@ -122,6 +122,13 @@ func (this *HTTPListener) ServeHTTPWithAddr(rawWriter http.ResponseWriter, rawRe
 		return
 	}
 
+	// Shed new requests under memory pressure / beyond the in-flight ceiling so a surge
+	// cannot OOM a constrained node or a co-tenant. A normal node never trips this.
+	if !admitRequest(rawWriter) {
+		return
+	}
+	defer releaseRequest()
+
 	if len(rawReq.Host) > 253 {
 		http.Error(rawWriter, "Host too long.", http.StatusBadRequest)
 		time.Sleep(1 * time.Second) // make connection slow down
