@@ -40,7 +40,7 @@ func NewStat(goodRatio uint64) *Stat {
 		goodRatio = 5
 	}
 
-	var maxItems = memutils.SystemMemoryGB() * 10_000
+	var maxItems = memutils.ScaleDownSubGiB(memutils.SystemMemoryGB() * 10_000)
 	if maxItems <= 0 {
 		maxItems = 100_000
 	}

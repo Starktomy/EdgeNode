@@ -30,7 +30,7 @@ func NewBigCache[T any]() *Cache[T] {
 	if delta <= 0 {
 		delta = 1
 	}
-	return NewCache[T](NewMaxItemsOption(delta * 1_000_000))
+	return NewCache[T](NewMaxItemsOption(memutils.ScaleDownSubGiB(delta * 1_000_000)))
 }
 
 func NewCache[T any](opt ...OptionInterface) *Cache[T] {
@@ -47,6 +47,9 @@ func NewCache[T any](opt ...OptionInterface) *Cache[T] {
 			maxItems *= delta
 		}
 	}
+	// Shrink the memory-derived default on sub-GiB (or heavily reserved) nodes; an
+	// explicit MaxItemsOption below still overrides it.
+	maxItems = memutils.ScaleDownSubGiB(maxItems)
 
 	for _, option := range opt {
 		if option == nil {

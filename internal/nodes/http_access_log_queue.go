@@ -61,6 +61,7 @@ func NewHTTPAccessLogQueue() *HTTPAccessLogQueue {
 	if maxSize > 20_000 {
 		maxSize = 20_000
 	}
+	maxSize = memutils.ScaleDownSubGiB(maxSize)
 
 	var queue = &HTTPAccessLogQueue{
 		queue:  make(chan *pb.HTTPAccessLog, maxSize),

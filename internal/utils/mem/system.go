@@ -183,6 +183,27 @@ func memoryGB(totalBytes uint64) int {
 	return int(totalBytes >> 30)
 }
 
+// ScaleDownSubGiB scales a quantity that was computed from SystemMemoryGB (which floors
+// to 1 GiB) down proportionally when the effective memory BUDGET is below 1 GiB, so small
+// or heavily-reserved nodes size their caches/queues to their real budget instead of the
+// 1 GiB floor. At or above 1 GiB (or when the budget is unknown) the value is returned
+// unchanged, so normal nodes keep their current behavior exactly. The result is never
+// below 1, so callers never size to zero.
+func ScaleDownSubGiB(n int) int {
+	return scaleDownSubGiB(n, systemMemory.snapshot().totalBytes)
+}
+
+func scaleDownSubGiB(n int, bytes uint64) int {
+	if n <= 0 || bytes == 0 || bytes >= 1<<30 {
+		return n
+	}
+	scaled := int(uint64(n) * bytes / (1 << 30))
+	if scaled < 1 {
+		scaled = 1
+	}
+	return scaled
+}
+
 // SystemMemoryBytes 返回宿主机与可见 cgroup 限额中的最小有效字节数。
 // 无法初始化系统内存信息时返回 0，调用方应使用保守的回退预算。
 func SystemMemoryBytes() uint64 {

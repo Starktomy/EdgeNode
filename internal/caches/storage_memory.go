@@ -70,7 +70,7 @@ func NewMemoryStorage(policy *serverconfigs.HTTPCachePolicy, parentStorage Stora
 
 	if parentStorage != nil {
 		if queueSize <= 0 {
-			queueSize = memutils.SystemMemoryGB() * 100_000
+			queueSize = memutils.ScaleDownSubGiB(memutils.SystemMemoryGB() * 100_000)
 		}
 
 		dirtyChan = make(chan string, queueSize)

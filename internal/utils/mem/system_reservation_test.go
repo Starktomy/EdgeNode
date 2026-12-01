@@ -57,6 +57,36 @@ func TestReserveBudget(t *testing.T) {
 	}
 }
 
+func TestScaleDownSubGiB(t *testing.T) {
+	const mb = 1 << 20
+	// At or above 1 GiB: unchanged (no regression on normal nodes).
+	if got := scaleDownSubGiB(1_000_000, 1<<30); got != 1_000_000 {
+		t.Errorf("1 GiB should be unchanged, got %d", got)
+	}
+	if got := scaleDownSubGiB(500_000, 2<<30); got != 500_000 {
+		t.Errorf("2 GiB should be unchanged, got %d", got)
+	}
+	// 512 MiB budget halves a 1-GiB-floored quantity.
+	if got := scaleDownSubGiB(1_000_000, 512*mb); got != 500_000 {
+		t.Errorf("512 MiB should halve to 500000, got %d", got)
+	}
+	// A reserved ~282 MiB budget shrinks further.
+	if got := scaleDownSubGiB(1_000_000, 282*mb); got != int(uint64(1_000_000)*uint64(282*mb)/(1<<30)) {
+		t.Errorf("282 MiB scaling wrong, got %d", got)
+	}
+	// Never zero, never negative input surprises.
+	if got := scaleDownSubGiB(1, 1*mb); got != 1 {
+		t.Errorf("result must floor to 1, got %d", got)
+	}
+	if got := scaleDownSubGiB(0, 512*mb); got != 0 {
+		t.Errorf("zero input stays zero, got %d", got)
+	}
+	// Unknown budget: unchanged (conservative).
+	if got := scaleDownSubGiB(1_000_000, 0); got != 1_000_000 {
+		t.Errorf("unknown budget should be unchanged, got %d", got)
+	}
+}
+
 func TestMemoryGBFloor(t *testing.T) {
 	if memoryGB(512<<20) != 1 {
 		t.Error("sub-GiB total must floor to 1 GiB for legacy callers")
