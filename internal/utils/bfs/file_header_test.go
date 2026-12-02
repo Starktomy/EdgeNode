@@ -431,3 +431,23 @@ func BenchmarkFileHeader_Encode(b *testing.B) {
 		}
 	})
 }
+
+// A block nested inside an earlier-starting one must sort after it, so the body is
+// recognised as one complete span rather than starting at the nested block's offset.
+func TestFileHeader_Compact_NestedBlock(t *testing.T) {
+	var a = assert.NewAssertion(t)
+
+	var header = &bfs.FileHeader{
+		Version:  1,
+		Status:   200,
+		BodySize: 100,
+		BodyBlocks: []bfs.BlockInfo{
+			{BFileOffsetFrom: 1000, BFileOffsetTo: 1100, OriginOffsetFrom: 0, OriginOffsetTo: 100},
+			{BFileOffsetFrom: 1050, BFileOffsetTo: 1060, OriginOffsetFrom: 50, OriginOffsetTo: 60},
+		},
+	}
+	header.Compact()
+	a.IsTrue(len(header.BodyBlocks) == 1)
+	a.IsTrue(header.BodyBlocks[0].OriginOffsetFrom == 0 && header.BodyBlocks[0].OriginOffsetTo == 100)
+	a.IsTrue(header.IsCompleted)
+}

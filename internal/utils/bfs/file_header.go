@@ -100,7 +100,7 @@ func (this *FileHeader) compactBody() {
 			sort.Slice(this.BodyBlocks, func(i, j int) bool {
 				var block1 = this.BodyBlocks[i]
 				var block2 = this.BodyBlocks[j]
-				if block1.OriginOffsetFrom == block1.OriginOffsetFrom {
+				if block1.OriginOffsetFrom == block2.OriginOffsetFrom {
 					return block1.OriginOffsetTo < block2.OriginOffsetTo
 				}
 				return block1.OriginOffsetFrom < block2.OriginOffsetFrom
