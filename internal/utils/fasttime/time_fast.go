@@ -16,7 +16,7 @@ var sharedFastTime atomic.Pointer[FastTime]
 
 func init() {
 	sharedFastTime.Store(NewFastTime())
-	if !teaconst.IsMain {
+	if !teaconst.IsMainProcess {
 		return
 	}
 

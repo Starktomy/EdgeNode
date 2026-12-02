@@ -122,31 +122,31 @@ func (this *HTTPListener) ServeHTTPWithAddr(rawWriter http.ResponseWriter, rawRe
 		return
 	}
 
-	// Shed new requests under memory pressure / beyond the in-flight ceiling so a surge
-	// cannot OOM a constrained node or a co-tenant. A normal node never trips this.
-	if !admitRequest(rawWriter) {
-		return
-	}
-	defer releaseRequest()
-
 	if len(rawReq.Host) > 253 {
 		http.Error(rawWriter, "Host too long.", http.StatusBadRequest)
-		time.Sleep(1 * time.Second) // make connection slow down
 		return
 	}
 
 	var globalServerConfig = nodeConfig.GlobalServerConfig
 	if globalServerConfig != nil && !globalServerConfig.HTTPAll.SupportsLowVersionHTTP && (rawReq.ProtoMajor < 1 /** 0.x **/ || (rawReq.ProtoMajor == 1 && rawReq.ProtoMinor == 0 /** 1.0 **/)) {
 		http.Error(rawWriter, rawReq.Proto+" request is not supported.", http.StatusHTTPVersionNotSupported)
-		time.Sleep(1 * time.Second) // make connection slow down
 		return
 	}
 
 	// 不支持Connect
 	if rawReq.Method == http.MethodConnect {
 		http.Error(rawWriter, "Method Not Allowed", http.StatusMethodNotAllowed)
-		time.Sleep(1 * time.Second) // make connection slow down
 		return
+	}
+
+	// Shed new requests under memory pressure / beyond the in-flight ceiling so a surge
+	// cannot OOM a constrained node or a co-tenant. Authenticated health probes bypass this
+	// gate so control-plane liveness checks do not trigger cascading node eviction.
+	if !isValidHealthProbe(rawReq, nodeConfig) {
+		if !admitRequest(rawWriter) {
+			return
+		}
+		defer releaseRequest()
 	}
 
 	// 域名

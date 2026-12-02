@@ -2,27 +2,34 @@
 
 package nodes
 
-import "testing"
+import (
+	"net/http/httptest"
+	"sync"
+	"testing"
+)
 
 func TestAdmitDecision(t *testing.T) {
 	const mb = 1 << 20
 	cases := []struct {
-		name                     string
-		available, floor         uint64
-		inflight, max            int64
-		wantOK                   bool
+		name          string
+		available     uint64
+		known         bool
+		floor         uint64
+		inflight, max int64
+		wantOK        bool
 	}{
-		{"no floor no cap", 0, 0, 1_000_000, 0, true},
-		{"floor off ignores low available", 10 * mb, 0, 1, 0, true},
-		{"unknown available never sheds", 0, 48 * mb, 1, 0, true},
-		{"under floor sheds", 40 * mb, 48 * mb, 1, 0, false},
-		{"at/above floor ok", 48 * mb, 48 * mb, 1, 100, true},
-		{"over inflight cap sheds", 100 * mb, 0, 101, 100, false},
-		{"at inflight cap ok", 100 * mb, 0, 100, 100, true},
-		{"cap disabled", 100 * mb, 0, 1_000_000, 0, true},
+		{"no floor no cap", 0, false, 0, 1_000_000, 0, true},
+		{"floor off ignores low available", 10 * mb, true, 0, 1, 0, true},
+		{"unknown available never sheds", 0, false, 48 * mb, 1, 0, true},
+		{"known zero available must shed", 0, true, 48 * mb, 1, 0, false},
+		{"under floor sheds", 40 * mb, true, 48 * mb, 1, 0, false},
+		{"at/above floor ok", 48 * mb, true, 48 * mb, 1, 100, true},
+		{"over inflight cap sheds", 100 * mb, true, 0, 101, 100, false},
+		{"at inflight cap ok", 100 * mb, true, 0, 100, 100, true},
+		{"cap disabled", 100 * mb, true, 0, 1_000_000, 0, true},
 	}
 	for _, c := range cases {
-		ok, retry := admitDecision(c.available, c.floor, c.inflight, c.max)
+		ok, retry := admitDecision(c.available, c.known, c.floor, c.inflight, c.max)
 		if ok != c.wantOK {
 			t.Errorf("%s: ok=%v want %v", c.name, ok, c.wantOK)
 		}
@@ -56,9 +63,24 @@ func TestResolveMaxInFlight(t *testing.T) {
 
 func TestParseAdmissionSize(t *testing.T) {
 	const mb = 1 << 20
-	for in, want := range map[string]uint64{"": 0, "garbage": 0, "48MB": 48 * mb, "48 MiB": 48 * mb, "1GB": 1 << 30, "262144": 262144} {
+	for in, want := range map[string]uint64{"": 0, "garbage": 0, "NaN": 0, "Inf": 0, "1e30GB": 0, "48MB": 48 * mb, "48 MiB": 48 * mb, "1GB": 1 << 30, "262144": 262144} {
 		if got := parseAdmissionSize(in); got != want {
 			t.Errorf("parseAdmissionSize(%q)=%d want %d", in, got, want)
 		}
 	}
+}
+
+func TestAdmitRequest_ConcurrentRace(t *testing.T) {
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			if admitRequest(rec) {
+				releaseRequest()
+			}
+		}()
+	}
+	wg.Wait()
 }

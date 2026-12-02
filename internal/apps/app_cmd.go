@@ -35,7 +35,7 @@ type AppCmd struct {
 
 func NewAppCmd() *AppCmd {
 	return &AppCmd{
-		sock: gosock.NewTmpSock(teaconst.ProcessName),
+		sock: gosock.NewTmpSock(teaconst.SockName),
 	}
 }
 
@@ -128,8 +128,8 @@ func (this *AppCmd) On(arg string, callback func()) {
 
 // Run 运行
 func (this *AppCmd) Run(main func()) {
-	// 获取参数
-	var args = os.Args[1:]
+	// 获取参数（过滤 --role / --sock 启动选项）
+	_, _, args := teaconst.SplitStartupFlags(os.Args[1:])
 	if len(args) > 0 {
 		var mainArg = args[0]
 		this.callDirective(mainArg + ":before")
@@ -197,7 +197,15 @@ func (this *AppCmd) runStart() {
 
 	_ = os.Setenv("EdgeBackground", "on")
 
-	var cmd = exec.Command(this.exe())
+	var forwardArgs []string
+	role, sock, _ := teaconst.SplitStartupFlags(os.Args[1:])
+	if role != "" {
+		forwardArgs = append(forwardArgs, "--role="+role)
+	}
+	if sock != "" {
+		forwardArgs = append(forwardArgs, "--sock="+sock)
+	}
+	var cmd = exec.Command(this.exe(), forwardArgs...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Foreground: false,
 		Setsid:     true,
@@ -224,7 +232,7 @@ func (this *AppCmd) runStop() {
 	}
 
 	// 从systemd中停止
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" && teaconst.SockName == teaconst.ProcessName {
 		systemctl, _ := executils.LookPath("systemctl")
 		if len(systemctl) > 0 {
 			go func() {

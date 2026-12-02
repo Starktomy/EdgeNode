@@ -93,62 +93,78 @@ func (this *FileHeader) compactHeader() {
 // sort and compact body blocks
 func (this *FileHeader) compactBody() {
 	var l = len(this.BodyBlocks)
+	if l == 0 {
+		this.IsCompleted = this.BodySize == 0
+		return
+	}
 
-	if l > 0 {
-		if l > 1 {
-			// 排序
-			sort.Slice(this.BodyBlocks, func(i, j int) bool {
-				var block1 = this.BodyBlocks[i]
-				var block2 = this.BodyBlocks[j]
-				if block1.OriginOffsetFrom == block2.OriginOffsetFrom {
-					return block1.OriginOffsetTo < block2.OriginOffsetTo
-				}
-				return block1.OriginOffsetFrom < block2.OriginOffsetFrom
-			})
+	if l > 1 {
+		// Sort by start offset ascending; for ties, put wider spans first so covered spans drop cleanly.
+		sort.Slice(this.BodyBlocks, func(i, j int) bool {
+			var block1 = this.BodyBlocks[i]
+			var block2 = this.BodyBlocks[j]
+			if block1.OriginOffsetFrom == block2.OriginOffsetFrom {
+				return block1.OriginOffsetTo > block2.OriginOffsetTo
+			}
+			return block1.OriginOffsetFrom < block2.OriginOffsetFrom
+		})
 
-			// 合并
-			var newBlocks []BlockInfo
-			var newIndex int
-			for index, currentBlock := range this.BodyBlocks {
-				if index == 0 {
-					newBlocks = append(newBlocks, currentBlock)
-					newIndex++
+		// Keep BodyBlocks strictly non-overlapping and sorted ascending so BlockAt,
+		// MaxOffset, and completion checks stay consistent even across non-contiguous BFile spans.
+		var newBlocks = make([]BlockInfo, 0, l)
+		for _, currentBlock := range this.BodyBlocks {
+			if currentBlock.OriginOffsetTo <= currentBlock.OriginOffsetFrom {
+				continue
+			}
+			if len(newBlocks) == 0 {
+				newBlocks = append(newBlocks, currentBlock)
+				continue
+			}
+
+			var lastIdx = len(newBlocks) - 1
+			var lastBlock = newBlocks[lastIdx]
+			if currentBlock.OriginOffsetTo <= lastBlock.OriginOffsetTo {
+				// Completely covered by lastBlock.
+				continue
+			}
+			if currentBlock.OriginOffsetFrom <= lastBlock.OriginOffsetTo {
+				if currentBlock.OriginOffsetFrom-lastBlock.OriginOffsetFrom == currentBlock.BFileOffsetFrom-lastBlock.BFileOffsetFrom {
+					lastBlock.OriginOffsetTo = currentBlock.OriginOffsetTo
+					lastBlock.BFileOffsetTo = currentBlock.BFileOffsetTo
+					newBlocks[lastIdx] = lastBlock
 					continue
 				}
-
-				var lastBlock = newBlocks[newIndex-1]
-				if currentBlock.OriginOffsetFrom >= lastBlock.OriginOffsetFrom &&
-					currentBlock.OriginOffsetFrom <= /* MUST gte */ lastBlock.OriginOffsetTo &&
-					currentBlock.OriginOffsetFrom-lastBlock.OriginOffsetFrom == currentBlock.BFileOffsetFrom-lastBlock.BFileOffsetFrom /* 两侧距离一致 */ {
-					if currentBlock.OriginOffsetTo > lastBlock.OriginOffsetTo {
-						lastBlock.OriginOffsetTo = currentBlock.OriginOffsetTo
-						lastBlock.BFileOffsetTo = currentBlock.BFileOffsetTo
-						newBlocks[newIndex-1] = lastBlock
-					}
-				} else {
-					newBlocks = append(newBlocks, currentBlock)
-					newIndex++
-				}
+				// Trim the overlapping prefix so intervals never overlap in OriginOffset space.
+				delta := lastBlock.OriginOffsetTo - currentBlock.OriginOffsetFrom
+				currentBlock.OriginOffsetFrom += delta
+				currentBlock.BFileOffsetFrom += delta
 			}
-			this.BodyBlocks = newBlocks
-			l = len(this.BodyBlocks)
-		}
-
-		// 检查是否已完成
-		var isCompleted = true
-		if this.BodyBlocks[0].OriginOffsetFrom != 0 || this.BodyBlocks[len(this.BodyBlocks)-1].OriginOffsetTo != this.BodySize {
-			isCompleted = false
-		} else {
-			for index, block := range this.BodyBlocks {
-				// 是否有不连续的
-				if index > 0 && block.OriginOffsetFrom > this.BodyBlocks[index-1].OriginOffsetTo {
-					isCompleted = false
-					break
-				}
+			if currentBlock.OriginOffsetFrom < currentBlock.OriginOffsetTo {
+				newBlocks = append(newBlocks, currentBlock)
 			}
 		}
-		this.IsCompleted = isCompleted
+		this.BodyBlocks = newBlocks
 	}
+
+	if len(this.BodyBlocks) == 0 {
+		this.IsCompleted = this.BodySize == 0
+		return
+	}
+
+	// 检查是否已完成
+	var isCompleted = true
+	if this.BodyBlocks[0].OriginOffsetFrom != 0 || this.BodyBlocks[len(this.BodyBlocks)-1].OriginOffsetTo != this.BodySize {
+		isCompleted = false
+	} else {
+		for index, block := range this.BodyBlocks {
+			// 是否有不连续的
+			if index > 0 && block.OriginOffsetFrom > this.BodyBlocks[index-1].OriginOffsetTo {
+				isCompleted = false
+				break
+			}
+		}
+	}
+	this.IsCompleted = isCompleted
 }
 
 // Clone current header

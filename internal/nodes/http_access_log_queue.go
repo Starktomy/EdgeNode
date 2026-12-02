@@ -37,6 +37,7 @@ type HTTPAccessLogQueue struct {
 
 	rpcClient     *rpc.RPCClient
 	wake          chan struct{}
+	wakeThreshold int
 	flush         chan accessLogFlushRequest
 	viewer        chan string
 	viewerBytes   atomic.Int64
@@ -63,12 +64,21 @@ func NewHTTPAccessLogQueue() *HTTPAccessLogQueue {
 	}
 	maxSize = memutils.ScaleDownSubGiB(maxSize)
 
+	wakeThreshold := maxSize / 2
+	if wakeThreshold < 1 {
+		wakeThreshold = 1
+	}
+	if wakeThreshold > 1000 {
+		wakeThreshold = 1000
+	}
+
 	var queue = &HTTPAccessLogQueue{
-		queue:  make(chan *pb.HTTPAccessLog, maxSize),
-		wake:   make(chan struct{}, 1),
-		flush:  make(chan accessLogFlushRequest),
-		viewer: make(chan string, 128),
-		spool:  delivery.NewSpool(filepath.Join(Tea.Root, "data", "spool", "access-logs"), 128<<20, 8<<20),
+		queue:         make(chan *pb.HTTPAccessLog, maxSize),
+		wakeThreshold: wakeThreshold,
+		wake:          make(chan struct{}, 1),
+		flush:         make(chan accessLogFlushRequest),
+		viewer:        make(chan string, 128),
+		spool:         delivery.NewSpool(filepath.Join(Tea.Root, "data", "spool", "access-logs"), 128<<20, 8<<20),
 	}
 	goman.New(func() {
 		queue.Start()
@@ -209,7 +219,11 @@ func (this *HTTPAccessLogQueue) Push(accessLog *pb.HTTPAccessLog) {
 	}
 	select {
 	case this.queue <- accessLog:
-		if len(this.queue) >= 1000 {
+		threshold := this.wakeThreshold
+		if threshold <= 0 {
+			threshold = 1000
+		}
+		if len(this.queue) >= threshold {
 			select {
 			case this.wake <- struct{}{}:
 			default:

@@ -3,6 +3,7 @@ package configs
 import (
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/TeaOSLab/EdgeNode/internal/utils/atomicfile"
 	"github.com/iwind/TeaGo/Tea"
@@ -12,16 +13,26 @@ import (
 const ConfigFileName = "api_node.yaml"
 const oldConfigFileName = "api.yaml"
 
+type RouterConfig struct {
+	InventoryNode string `yaml:"inventoryNode,omitempty" json:"inventoryNode,omitempty"`
+	Interval      string `yaml:"interval,omitempty" json:"interval,omitempty"`
+	WGKeyFile     string `yaml:"wgKeyFile,omitempty" json:"wgKeyFile,omitempty"`
+	MgmtWGKeyFile string `yaml:"mgmtWgKeyFile,omitempty" json:"mgmtWgKeyFile,omitempty"`
+	Demo          bool   `yaml:"demo,omitempty" json:"demo,omitempty"`
+}
+
 type APIConfig struct {
 	OldRPC struct {
 		Endpoints     []string `yaml:"endpoints,omitempty" json:"endpoints"`
 		DisableUpdate bool     `yaml:"disableUpdate,omitempty" json:"disableUpdate"`
 	} `yaml:"rpc,omitempty" json:"rpc"`
 
-	RPCEndpoints     []string `yaml:"rpc.endpoints,flow" json:"rpc.endpoints"`
-	RPCDisableUpdate bool     `yaml:"rpc.disableUpdate" json:"rpc.disableUpdate"`
-	NodeId           string   `yaml:"nodeId" json:"nodeId"`
-	Secret           string   `yaml:"secret" json:"secret"`
+	RPCEndpoints     []string      `yaml:"rpc.endpoints,flow" json:"rpc.endpoints"`
+	RPCDisableUpdate bool          `yaml:"rpc.disableUpdate" json:"rpc.disableUpdate"`
+	NodeId           string        `yaml:"nodeId" json:"nodeId"`
+	Secret           string        `yaml:"secret" json:"secret"`
+	Role             string        `yaml:"role,omitempty" json:"role,omitempty"`
+	Router           *RouterConfig `yaml:"router,omitempty" json:"router,omitempty"`
 }
 
 func NewAPIConfig() *APIConfig {
@@ -44,6 +55,14 @@ func (this *APIConfig) Init() error {
 	}
 	if len(this.Secret) == 0 {
 		return errors.New("'secret' required")
+	}
+	if this.Role != "" {
+		switch strings.ToLower(strings.TrimSpace(this.Role)) {
+		case "edge", "router", "both":
+			this.Role = strings.ToLower(strings.TrimSpace(this.Role))
+		default:
+			return errors.New("invalid 'role': must be edge, router or both")
+		}
 	}
 	return nil
 }

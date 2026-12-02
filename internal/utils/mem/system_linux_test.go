@@ -13,7 +13,7 @@ import (
 func TestCgroupMemory(t *testing.T) {
 	const v2Mount = "30 20 0:28 / /cg rw - cgroup2 cgroup rw\n"
 	const v1Mount = "30 20 0:28 / /cg rw - cgroup cgroup rw,memory\n"
-	host := memorySnapshot{totalBytes: 8 << 30, availableBytes: 6 << 30}
+	host := memorySnapshot{totalBytes: 8 << 30, availableBytes: 6 << 30, known: true}
 	for _, test := range []struct {
 		name       string
 		membership string
@@ -125,8 +125,10 @@ func TestCgroupMemory(t *testing.T) {
 			files := test.files
 			files["/proc/self/cgroup"], files["/proc/self/mountinfo"] = test.membership, test.mounts
 			got := cgroupMemory(host, memoryFixture(files))
-			if got != test.want {
-				t.Fatalf("memory=%+v, want %+v", got, test.want)
+			want := test.want
+			want.known = true // the host reading is known, so every result is too
+			if got != want {
+				t.Fatalf("memory=%+v, want %+v", got, want)
 			}
 		})
 	}

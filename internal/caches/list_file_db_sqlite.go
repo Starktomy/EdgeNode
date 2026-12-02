@@ -118,7 +118,14 @@ func (this *SQLiteFileListDB) Open(dbPath string) error {
 		return fmt.Errorf("open read database failed: %w", err)
 	}
 
-	readDB.SetMaxOpenConns(runtime.NumCPU())
+	readConns := runtime.GOMAXPROCS(0)
+	if readConns < 1 {
+		readConns = 1
+	}
+	if memoryGB < 1 && readConns > 2 {
+		readConns = 2
+	}
+	readDB.SetMaxOpenConns(readConns)
 
 	this.readDB = readDB
 

@@ -4,6 +4,7 @@ package memutils
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -23,16 +24,18 @@ const minBudgetBytes = 128 << 20
 type memorySnapshot struct {
 	totalBytes     uint64
 	availableBytes uint64
+	known          bool
 }
 
 // Readers only load an immutable snapshot; procfs/cgroup reads run at startup
 // and on the background timer, never on a request's cached getter path.
 type memoryMonitor struct {
-	once       sync.Once
-	state      atomic.Pointer[memorySnapshot]
-	refreshMu  sync.Mutex
-	readMemory func() (memorySnapshot, error)
-	applyLimit func(uint64)
+	once        sync.Once
+	state       atomic.Pointer[memorySnapshot]
+	refreshMu   sync.Mutex
+	lastRefresh atomic.Int64
+	readMemory  func() (memorySnapshot, error)
+	applyLimit  func(uint64)
 }
 
 var systemMemory = memoryMonitor{
@@ -48,8 +51,30 @@ func (m *memoryMonitor) snapshot() *memorySnapshot {
 func (m *memoryMonitor) refresh() {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
+	m.refreshLocked()
+}
 
+func (m *memoryMonitor) refreshIfStale(maxAge time.Duration) {
+	if maxAge <= 0 {
+		return
+	}
+	now := time.Now().UnixNano()
+	if last := m.lastRefresh.Load(); last > 0 && now-last < maxAge.Nanoseconds() {
+		return
+	}
+	if !m.refreshMu.TryLock() {
+		return
+	}
+	defer m.refreshMu.Unlock()
+	if last := m.lastRefresh.Load(); last > 0 && time.Now().UnixNano()-last < maxAge.Nanoseconds() {
+		return
+	}
+	m.refreshLocked()
+}
+
+func (m *memoryMonitor) refreshLocked() {
 	stat, err := m.readMemory()
+	m.lastRefresh.Store(time.Now().UnixNano())
 	if err != nil || stat.totalBytes == 0 {
 		// Retain a previous valid budget on transient host-stat failures. An
 		// unknown initial budget must not set a zero-byte Go memory limit.
@@ -58,6 +83,7 @@ func (m *memoryMonitor) refresh() {
 		}
 		return
 	}
+	stat.known = true
 	if stat.availableBytes > stat.totalBytes {
 		stat.availableBytes = stat.totalBytes
 	}
@@ -78,6 +104,7 @@ func readSystemMemory() (memorySnapshot, error) {
 	return applyReservation(effectiveMemory(memorySnapshot{
 		totalBytes:     stat.Total,
 		availableBytes: stat.Available,
+		known:          true,
 	})), nil
 }
 
@@ -114,18 +141,15 @@ func reserveBudget(s memorySnapshot, reserved uint64) memorySnapshot {
 		reserved = maxReserved
 	}
 	s.totalBytes -= reserved
-	if s.availableBytes > reserved {
-		s.availableBytes -= reserved
-	} else {
-		s.availableBytes = 0
-	}
+	// Do NOT subtract reserved from s.availableBytes: MemAvailable (and cgroup headroom)
+	// already reflects memory consumed by co-tenants such as BIRD.
 	return s
 }
 
-// parseSizeBytes parses a human size with an optional unit suffix (K/KB/KiB, M/MB/MiB,
+// ParseSizeBytes parses a human size with an optional unit suffix (K/KB/KiB, M/MB/MiB,
 // G/GB/GiB; bare numbers are bytes). It accepts a decimal value (e.g. "0.2GB") and returns
-// 0 for an empty or unparseable input, so a misconfiguration degrades to "no reservation".
-func parseSizeBytes(raw string) uint64 {
+// 0 for an empty, negative, non-finite, overflowing, or unparseable input.
+func ParseSizeBytes(raw string) uint64 {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return 0
@@ -148,10 +172,18 @@ func parseSizeBytes(raw string) uint64 {
 		}
 	}
 	value, err := strconv.ParseFloat(upper, 64)
-	if err != nil || value <= 0 {
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
 		return 0
 	}
-	return uint64(value * multiplier)
+	scaled := value * multiplier
+	if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled >= float64(math.MaxUint64) {
+		return 0
+	}
+	return uint64(scaled)
+}
+
+func parseSizeBytes(raw string) uint64 {
+	return ParseSizeBytes(raw)
 }
 
 func init() {
@@ -215,8 +247,21 @@ func AvailableMemoryGB() int {
 	return int(systemMemory.snapshot().availableBytes >> 30)
 }
 
-// AvailableMemoryBytes 返回最近快照中的可用字节数（已扣除 EDGE_RESERVED_MEMORY 预留）。
-// 无法初始化系统内存信息时返回 0，调用方应按“未知”处理而非当作 0 可用。
+// AvailableMemoryBytes 返回最近快照中的可用字节数（可能为 0）。
+// 需要区分“未知”与“0 可用”时请使用 AvailableMemoryStatus。
 func AvailableMemoryBytes() uint64 {
 	return systemMemory.snapshot().availableBytes
+}
+
+// AvailableMemoryStatus 返回最近快照中的可用字节数以及内存状态是否已成功初始化。
+// 当 known=true 且 bytes=0 时表示内存已耗尽，而非“未知”。
+func AvailableMemoryStatus() (bytes uint64, known bool) {
+	snap := systemMemory.snapshot()
+	return snap.availableBytes, snap.known
+}
+
+// RefreshIfStale triggers at most one synchronous refresh when the latest sample is older than maxAge.
+func RefreshIfStale(maxAge time.Duration) {
+	systemMemory.once.Do(systemMemory.refresh)
+	systemMemory.refreshIfStale(maxAge)
 }

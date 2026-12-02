@@ -17,7 +17,11 @@ var (
 
 	NodeId       int64 = 0
 	NodeIdString       = ""
-	IsMain             = checkMain()
+
+	// IsMainProcess is true when running the long-lived daemon (any role).
+	IsMainProcess = checkMainProcess()
+	// IsMain is true only for the CDN edge daemon (edge or both roles), gating CDN init() hooks.
+	IsMain = IsMainProcess && HasEdgeRole
 
 	// Is301 是否 301 节点
 	Is301 = false
@@ -31,10 +35,10 @@ var (
 	EnableDBStat = false // 是否开启本地数据库统计
 )
 
-// 检查是否为主程序
-func checkMain() bool {
-	if len(os.Args) == 1 ||
-		(len(os.Args) >= 2 && os.Args[1] == "pprof") {
+func checkMainProcess() bool {
+	initStartupContext()
+	_, _, rest := SplitStartupFlags(os.Args[1:])
+	if len(rest) == 0 || rest[0] == "pprof" {
 		return true
 	}
 	exe, _ := os.Executable()

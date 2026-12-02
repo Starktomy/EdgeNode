@@ -74,6 +74,16 @@ func NewListenerManager() *ListenerManager {
 	return manager
 }
 
+// HasActiveListeners reports whether at least one listener is currently active.
+func (this *ListenerManager) HasActiveListeners() bool {
+	if this == nil {
+		return false
+	}
+	this.locker.Lock()
+	defer this.locker.Unlock()
+	return len(this.listenersMap) > 0
+}
+
 // Start 启动监听
 func (this *ListenerManager) Start(nodeConfig *nodeconfigs.NodeConfig) error {
 	this.locker.Lock()

@@ -6,23 +6,29 @@ import "testing"
 
 func TestParseSizeBytes(t *testing.T) {
 	cases := map[string]uint64{
-		"":            0,
-		"garbage":     0,
-		"0":           0,
-		"-5":          0,
-		"1048576":     1048576,
-		"220MB":       220 << 20,
-		"220 MiB":     220 << 20,
-		"512M":        512 << 20,
-		"1GB":         1 << 30,
-		"1GiB":        1 << 30,
-		"0.2GB":       214748364, // uint64(0.2 * 2^30), truncated
-		"2G":          2 << 30,
-		"256KB":       256 << 10,
+		"":        0,
+		"garbage": 0,
+		"0":       0,
+		"-5":      0,
+		"1048576": 1048576,
+		"220MB":   220 << 20,
+		"220 MiB": 220 << 20,
+		"512M":    512 << 20,
+		"1GB":     1 << 30,
+		"1GiB":    1 << 30,
+		"0.2GB":   214748364, // uint64(0.2 * 2^30), truncated
+		"2G":      2 << 30,
+		"256KB":   256 << 10,
+		"NaN":     0,
+		"Inf":     0,
+		"+Inf":    0,
+		"-Inf":    0,
+		"infMB":   0,
+		"1e30GB":  0,
 	}
 	for in, want := range cases {
-		if got := parseSizeBytes(in); got != want {
-			t.Errorf("parseSizeBytes(%q)=%d want %d", in, got, want)
+		if got := ParseSizeBytes(in); got != want {
+			t.Errorf("ParseSizeBytes(%q)=%d want %d", in, got, want)
 		}
 	}
 }
@@ -30,30 +36,45 @@ func TestParseSizeBytes(t *testing.T) {
 func TestReserveBudget(t *testing.T) {
 	const mb = 1 << 20
 	// No reservation: unchanged.
-	if got := reserveBudget(memorySnapshot{totalBytes: 512 * mb, availableBytes: 300 * mb}, 0); got.totalBytes != 512*mb {
-		t.Errorf("zero reservation changed total: %+v", got)
+	if got := reserveBudget(memorySnapshot{totalBytes: 512 * mb, availableBytes: 300 * mb, known: true}, 0); got.totalBytes != 512*mb || !got.known {
+		t.Errorf("zero reservation changed snapshot: %+v", got)
 	}
-	// Reserve 220MB on a 512MB box -> 292MB budget, available reduced.
-	got := reserveBudget(memorySnapshot{totalBytes: 512 * mb, availableBytes: 300 * mb}, 220*mb)
+	// Reserve 220MB on a 512MB box -> 292MB budget, availableBytes preserved (not double-deducted).
+	got := reserveBudget(memorySnapshot{totalBytes: 512 * mb, availableBytes: 300 * mb, known: true}, 220*mb)
 	if got.totalBytes != 292*mb {
 		t.Errorf("total budget = %d MiB, want 292", got.totalBytes/mb)
 	}
-	if got.availableBytes != 80*mb {
-		t.Errorf("available budget = %d MiB, want 80", got.availableBytes/mb)
+	if got.availableBytes != 300*mb {
+		t.Errorf("availableBytes = %d MiB, want 300 (must not double-deduct co-tenant RSS)", got.availableBytes/mb)
+	}
+	if !got.known {
+		t.Error("expected known=true to be preserved")
 	}
 	// Over-large reservation is clamped so at least minBudgetBytes remains.
-	got = reserveBudget(memorySnapshot{totalBytes: 512 * mb, availableBytes: 500 * mb}, 500*mb)
+	got = reserveBudget(memorySnapshot{totalBytes: 512 * mb, availableBytes: 500 * mb, known: true}, 500*mb)
 	if got.totalBytes != minBudgetBytes {
 		t.Errorf("clamped total = %d MiB, want %d", got.totalBytes/mb, minBudgetBytes/mb)
 	}
-	// available below the reservation floors to 0, never underflows.
-	got = reserveBudget(memorySnapshot{totalBytes: 512 * mb, availableBytes: 50 * mb}, 220*mb)
-	if got.availableBytes != 0 {
-		t.Errorf("available should floor to 0, got %d", got.availableBytes)
+	// Low available memory with known=true stays 50 MiB and known=true.
+	got = reserveBudget(memorySnapshot{totalBytes: 512 * mb, availableBytes: 50 * mb, known: true}, 220*mb)
+	if got.availableBytes != 50*mb || !got.known {
+		t.Errorf("expected availableBytes=50MiB known=true, got %+v", got)
 	}
 	// Zero total (stat unavailable): unchanged.
-	if got := reserveBudget(memorySnapshot{}, 220*mb); got.totalBytes != 0 {
+	if got := reserveBudget(memorySnapshot{}, 220*mb); got.totalBytes != 0 || got.known {
 		t.Errorf("zero-total snapshot changed: %+v", got)
+	}
+}
+
+func TestMemoryMonitor_KnownZeroAvailable(t *testing.T) {
+	m := memoryMonitor{
+		readMemory: func() (memorySnapshot, error) {
+			return memorySnapshot{totalBytes: 256 << 20, availableBytes: 0, known: true}, nil
+		},
+	}
+	snap := m.snapshot()
+	if snap.totalBytes != 256<<20 || snap.availableBytes != 0 || !snap.known {
+		t.Fatalf("expected known zero-available snapshot, got %+v", snap)
 	}
 }
 

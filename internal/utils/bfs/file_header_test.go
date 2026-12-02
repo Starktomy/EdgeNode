@@ -451,3 +451,79 @@ func TestFileHeader_Compact_NestedBlock(t *testing.T) {
 	a.IsTrue(header.BodyBlocks[0].OriginOffsetFrom == 0 && header.BodyBlocks[0].OriginOffsetTo == 100)
 	a.IsTrue(header.IsCompleted)
 }
+
+func TestFileHeader_Compact_DifferentBFileOverlap(t *testing.T) {
+	var a = assert.NewAssertion(t)
+
+	// Nested and partially overlapping blocks from distinct BFile offsets must not corrupt
+	// BlockAt, MaxOffset, or IsCompleted.
+	var header = &bfs.FileHeader{
+		Version:  1,
+		Status:   200,
+		BodySize: 150,
+		BodyBlocks: []bfs.BlockInfo{
+			{BFileOffsetFrom: 0, BFileOffsetTo: 100, OriginOffsetFrom: 0, OriginOffsetTo: 100},
+			{BFileOffsetFrom: 5000, BFileOffsetTo: 5010, OriginOffsetFrom: 50, OriginOffsetTo: 60},
+			{BFileOffsetFrom: 9000, BFileOffsetTo: 9070, OriginOffsetFrom: 80, OriginOffsetTo: 150},
+		},
+	}
+	header.Compact()
+	a.IsTrue(header.IsCompleted)
+	a.IsTrue(header.MaxOffset() == 150)
+
+	b70, ok := header.BlockAt(70)
+	a.IsTrue(ok && b70.OriginOffsetFrom == 0 && b70.OriginOffsetTo == 100)
+	b120, ok := header.BlockAt(120)
+	a.IsTrue(ok && b120.OriginOffsetFrom == 100 && b120.OriginOffsetTo == 150 && b120.BFileOffsetFrom == 9020)
+}
+
+func TestFileHeader_Compact_OverlappingDifferentBFile(t *testing.T) {
+	var a = assert.NewAssertion(t)
+
+	// Nested + partially overlapping blocks from separate write passes (different BFile offsets).
+	var header = &bfs.FileHeader{
+		Version:  1,
+		Status:   200,
+		BodySize: 150,
+		BodyBlocks: []bfs.BlockInfo{
+			{BFileOffsetFrom: 0, BFileOffsetTo: 100, OriginOffsetFrom: 0, OriginOffsetTo: 100},
+			{BFileOffsetFrom: 5000, BFileOffsetTo: 5010, OriginOffsetFrom: 50, OriginOffsetTo: 60},
+			{BFileOffsetFrom: 8000, BFileOffsetTo: 8070, OriginOffsetFrom: 80, OriginOffsetTo: 150},
+		},
+	}
+	header.Compact()
+	a.IsTrue(header.IsCompleted)
+	a.IsTrue(header.MaxOffset() == 150)
+
+	b70, ok := header.BlockAt(70)
+	a.IsTrue(ok && b70.Contains(70) && b70.BFileOffsetFrom == 0)
+
+	b120, ok := header.BlockAt(120)
+	a.IsTrue(ok && b120.Contains(120) && b120.OriginOffsetFrom == 100 && b120.BFileOffsetFrom == 8020)
+}
+
+func TestFileHeader_Compact_DisjointBFileOverlaps(t *testing.T) {
+	var a = assert.NewAssertion(t)
+
+	// Covered sub-span written at a different BFile offset must be dropped so BlockAt,
+	// MaxOffset, and IsCompleted remain valid.
+	var header = &bfs.FileHeader{
+		Version:  1,
+		Status:   200,
+		BodySize: 150,
+		BodyBlocks: []bfs.BlockInfo{
+			{BFileOffsetFrom: 0, BFileOffsetTo: 100, OriginOffsetFrom: 0, OriginOffsetTo: 100},
+			{BFileOffsetFrom: 5000, BFileOffsetTo: 5010, OriginOffsetFrom: 50, OriginOffsetTo: 60},
+			{BFileOffsetFrom: 9000, BFileOffsetTo: 9070, OriginOffsetFrom: 80, OriginOffsetTo: 150},
+		},
+	}
+	header.Compact()
+	a.IsTrue(header.IsCompleted)
+	a.IsTrue(header.MaxOffset() == 150)
+
+	b70, ok := header.BlockAt(70)
+	a.IsTrue(ok && b70.OriginOffsetFrom == 0 && b70.OriginOffsetTo == 100)
+
+	b120, ok := header.BlockAt(120)
+	a.IsTrue(ok && b120.OriginOffsetFrom == 100 && b120.OriginOffsetTo == 150 && b120.BFileOffsetFrom == 9020)
+}

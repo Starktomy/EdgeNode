@@ -120,10 +120,6 @@ var storeOnce = &sync.Once{}
 var defaultSore *Store
 
 func DefaultStore() (*Store, error) {
-	if defaultSore != nil {
-		return defaultSore, nil
-	}
-
 	var resultErr error
 	storeOnce.Do(func() {
 		store, err := NewStore("default")
@@ -155,20 +151,19 @@ func (this *Store) Open() error {
 	}
 
 	var opt = &pebble.Options{
-		Logger: NewLogger(),
-		Cache:  sharedBlockCache(),
+		Logger:                      NewLogger(),
+		Cache:                       sharedBlockCache(),
+		MemTableSize:                memTableBytes(memutils.SystemMemoryBytes()),
+		MemTableStopWritesThreshold: 2,
 	}
 
 	if fsutils.DiskIsFast() {
 		opt.BytesPerSync = 1 << 20
 	}
 
-	if size := memTableBytes(memutils.SystemMemoryBytes()); size > 0 {
-		opt.MemTableSize = size
-	}
-
 	rawDB, err := pebble.Open(this.path, opt)
 	if err != nil {
+		_ = this.locker.Release()
 		return err
 	}
 	this.rawDB = rawDB
@@ -197,13 +192,17 @@ func sharedBlockCache() *pebble.Cache {
 }
 
 func blockCacheBytes(budget uint64) int64 {
-	const minSize, maxSize = 4 << 20, 256 << 20
+	const minSize, maxSize = 12 << 20, 256 << 20
 	if budget == 0 {
-		return 8 << 20
+		return 16 << 20
 	}
-	var size = int64(budget / 32)
+	var size = int64(budget / 16)
 	if size < minSize {
-		return minSize
+		size = minSize
+	}
+	minHeadroom := int64(24*memTableBytes(budget)) + (4 << 20)
+	if size < minHeadroom {
+		size = minHeadroom
 	}
 	if size > maxSize {
 		return maxSize
@@ -211,21 +210,19 @@ func blockCacheBytes(budget uint64) int64 {
 	return size
 }
 
-// memTableBytes returns the memtable size for a store, or 0 for pebble's default (4 MB).
-// Memtables are also C-allocated and each store may hold two, so a sub-GiB budget uses
-// 1 MB; larger budgets keep the previous sizing.
+// memTableBytes caps per-store C-allocated memtables so ~11 open stores (2 memtables each
+// with MemTableStopWritesThreshold=2) cannot reserve all capacity out of sharedBlockCache.
 func memTableBytes(budget uint64) uint64 {
-	if budget > 0 && budget < 1<<30 {
+	switch {
+	case budget == 0 || budget < 1<<30:
+		return 256 << 10
+	case budget < 4<<30:
 		return 1 << 20
+	case budget < 16<<30:
+		return 2 << 20
+	default:
+		return 4 << 20
 	}
-	var memoryMB = int(budget>>30) * 2
-	if memoryMB > 256 {
-		memoryMB = 256
-	}
-	if memoryMB > 4 {
-		return uint64(memoryMB) << 20
-	}
-	return 0
 }
 
 func (this *Store) Set(keyBytes []byte, valueBytes []byte) error {

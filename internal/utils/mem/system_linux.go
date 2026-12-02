@@ -76,9 +76,10 @@ func cgroupMemory(host memorySnapshot, readFile func(string) ([]byte, error)) me
 						if usage < limit {
 							headroom = limit - usage
 						}
-						if headroom < host.availableBytes {
+						if headroom < host.availableBytes || !host.known {
 							host.availableBytes = headroom
 						}
+						host.known = true
 					}
 				}
 			}

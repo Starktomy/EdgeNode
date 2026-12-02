@@ -7,8 +7,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/TeaOSLab/EdgeCommon/pkg/healthcheck"
+	"github.com/TeaOSLab/EdgeCommon/pkg/nodeconfigs"
+	"github.com/TeaOSLab/EdgeCommon/pkg/serverconfigs"
 	memutils "github.com/TeaOSLab/EdgeNode/internal/utils/mem"
 )
 
@@ -36,13 +41,12 @@ var inFlightRequests atomic.Int64
 var (
 	shedFloorBytesCache uint64
 	maxInFlightCache    int64
-	admissionReady      atomic.Bool
+	admissionOnce       sync.Once
 )
 
 func initAdmission() {
 	shedFloorBytesCache = parseAdmissionSize(os.Getenv("EDGE_MEMORY_SHED_FLOOR"))
 	maxInFlightCache = resolveMaxInFlight(os.Getenv("EDGE_MAX_INFLIGHT"), memutils.SystemMemoryBytes())
-	admissionReady.Store(true)
 }
 
 // resolveMaxInFlight turns the env value and memory budget into an in-flight ceiling.
@@ -68,10 +72,11 @@ func resolveMaxInFlight(env string, budgetBytes uint64) int64 {
 	return auto
 }
 
-// admitDecision is the pure admission rule. available/floor are bytes (0 available means
-// "unknown" and never sheds); inflight is the count AFTER this request would be admitted.
-func admitDecision(available, floor uint64, inflight, max int64) (ok bool, retryAfter int) {
-	if floor > 0 && available > 0 && available < floor {
+// admitDecision is the pure admission rule. availableKnown distinguishes an unknown memory
+// reading (never sheds on floor) from genuine 0 available bytes (must shed when floor > 0);
+// inflight is the count AFTER this request would be admitted.
+func admitDecision(available uint64, availableKnown bool, floor uint64, inflight, max int64) (ok bool, retryAfter int) {
+	if floor > 0 && availableKnown && available < floor {
 		return false, 1
 	}
 	if max > 0 && inflight > max {
@@ -80,15 +85,32 @@ func admitDecision(available, floor uint64, inflight, max int64) (ok bool, retry
 	return true, 0
 }
 
+// isValidHealthProbe verifies signed control-plane health checks without consuming the
+// replay token or removing the header, so downstream HTTPRequest.doHealthCheck still validates it.
+func isValidHealthProbe(rawReq *http.Request, nodeConfig *nodeconfigs.NodeConfig) bool {
+	if rawReq == nil || nodeConfig == nil {
+		return false
+	}
+	key := rawReq.Header.Get(serverconfigs.HealthCheckHeaderName)
+	if key == "" {
+		return false
+	}
+	_, _, err := healthcheck.Verify(key, nodeConfig.NodeId, nodeConfig.Secret, rawReq)
+	return err == nil
+}
+
 // admitRequest decides whether to serve a request. On rejection it writes the 503 and
 // returns false; on acceptance it reserves an in-flight slot and returns true, and the
 // caller must defer releaseRequest.
 func admitRequest(w http.ResponseWriter) bool {
-	if !admissionReady.Load() {
-		initAdmission()
+	admissionOnce.Do(initAdmission)
+	avail, known := memutils.AvailableMemoryStatus()
+	if shedFloorBytesCache > 0 && (!known || avail < shedFloorBytesCache*2) {
+		memutils.RefreshIfStale(time.Second)
+		avail, known = memutils.AvailableMemoryStatus()
 	}
 	n := inFlightRequests.Add(1)
-	ok, retryAfter := admitDecision(memutils.AvailableMemoryBytes(), shedFloorBytesCache, n, maxInFlightCache)
+	ok, retryAfter := admitDecision(avail, known, shedFloorBytesCache, n, maxInFlightCache)
 	if !ok {
 		inFlightRequests.Add(-1)
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
@@ -102,26 +124,7 @@ func releaseRequest() {
 	inFlightRequests.Add(-1)
 }
 
-// parseAdmissionSize parses a size with an optional K/M/G(B/iB) suffix; 0 for empty/invalid.
+// parseAdmissionSize parses a size with an optional K/M/G(B/iB) suffix; 0 for empty/invalid/non-finite.
 func parseAdmissionSize(raw string) uint64 {
-	raw = strings.TrimSpace(strings.ToUpper(raw))
-	if raw == "" {
-		return 0
-	}
-	var mul float64 = 1
-	for _, u := range []struct {
-		s string
-		m float64
-	}{{"KIB", 1 << 10}, {"MIB", 1 << 20}, {"GIB", 1 << 30}, {"KB", 1 << 10}, {"MB", 1 << 20}, {"GB", 1 << 30}, {"K", 1 << 10}, {"M", 1 << 20}, {"G", 1 << 30}, {"B", 1}} {
-		if strings.HasSuffix(raw, u.s) {
-			mul = u.m
-			raw = strings.TrimSpace(strings.TrimSuffix(raw, u.s))
-			break
-		}
-	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil || v <= 0 {
-		return 0
-	}
-	return uint64(v * mul)
+	return memutils.ParseSizeBytes(raw)
 }

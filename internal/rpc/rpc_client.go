@@ -55,6 +55,7 @@ type RPCClient struct {
 	AuthorityKeyRPC        pb.AuthorityKeyServiceClient
 	UpdatingServerListRPC  pb.UpdatingServerListServiceClient
 	PlanRPC                pb.PlanServiceClient
+	RouterAgentRPC         pb.RouterAgentServiceClient
 }
 
 func NewRPCClient(apiConfig *configs.APIConfig) (*RPCClient, error) {
@@ -92,6 +93,7 @@ func NewRPCClient(apiConfig *configs.APIConfig) (*RPCClient, error) {
 	client.AuthorityKeyRPC = pb.NewAuthorityKeyServiceClient(client)
 	client.UpdatingServerListRPC = pb.NewUpdatingServerListServiceClient(client)
 	client.PlanRPC = pb.NewPlanServiceClient(client)
+	client.RouterAgentRPC = pb.NewRouterAgentServiceClient(client)
 
 	err := client.init()
 	if err != nil {
@@ -107,6 +109,45 @@ func (this *RPCClient) Context() context.Context {
 	nodeID, secret := this.apiConfig.NodeId, this.apiConfig.Secret
 	this.locker.RUnlock()
 	return nodeContext(nodeID, secret, "node")
+}
+
+// RouterContext signs RPC metadata with "router" when configured as router-only,
+// or "node" when running as both/edge.
+func (this *RPCClient) RouterContext() context.Context {
+	this.locker.RLock()
+	nodeID, secret, role := this.apiConfig.NodeId, this.apiConfig.Secret, this.apiConfig.Role
+	this.locker.RUnlock()
+	claimRole := "node"
+	if role == "router" {
+		claimRole = "router"
+	}
+	return nodeContext(nodeID, secret, claimRole)
+}
+
+// DialEndpoint opens a verified gRPC connection to a single endpoint for one-shot commands such as enroll.
+func DialEndpoint(endpoint string) (*grpc.ClientConn, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("parse endpoint failed: %w", err)
+	}
+	if u.Hostname() == "" || u.User != nil {
+		return nil, errors.New("RPC endpoint requires a hostname without embedded credentials")
+	}
+	switch u.Scheme {
+	case "http":
+		if !rpcauth.PlaintextAllowed(u.Host) {
+			return nil, errors.New("plaintext RPC requires explicit loopback permission or the migration override")
+		}
+		return grpc.NewClient(u.Host, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	case "https":
+		tlsConfig, tlsErr := rpcauth.VerifiedTLSConfig(u.Hostname(), os.Getenv("EDGE_RPC_CA_FILE"))
+		if tlsErr != nil {
+			return nil, tlsErr
+		}
+		return grpc.NewClient(u.Host, grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
+	default:
+		return nil, errors.New("parse endpoint failed: invalid scheme '" + u.Scheme + "'")
+	}
 }
 
 func nodeContext(nodeID, secret, role string) context.Context {
@@ -150,10 +191,14 @@ func (this *RPCClient) UpdateConfig(config *configs.APIConfig) error {
 }
 
 func copyAPIConfig(config *configs.APIConfig) *configs.APIConfig {
-	copy := *config
-	copy.RPCEndpoints = append([]string(nil), config.RPCEndpoints...)
-	copy.OldRPC.Endpoints = append([]string(nil), config.OldRPC.Endpoints...)
-	return &copy
+	cp := *config
+	cp.RPCEndpoints = append([]string(nil), config.RPCEndpoints...)
+	cp.OldRPC.Endpoints = append([]string(nil), config.OldRPC.Endpoints...)
+	if config.Router != nil {
+		rCopy := *config.Router
+		cp.Router = &rCopy
+	}
+	return &cp
 }
 
 // TestEndpoints 测试Endpoints是否可用

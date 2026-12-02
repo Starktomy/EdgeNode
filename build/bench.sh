@@ -23,8 +23,8 @@
 set -uo pipefail
 
 export PATH="$PATH:/usr/local/go/bin"
-export GOTMPDIR="${GOTMPDIR:-/root/.cache/gotmp}"
-export GOFLAGS="${GOFLAGS:--mod=mod}"
+export GOTMPDIR="${GOTMPDIR:-${TMPDIR:-/tmp}/edge-node-gotmp}"
+export GOFLAGS="${GOFLAGS:--mod=readonly}"
 export CGO_ENABLED=1
 mkdir -p "$GOTMPDIR"
 
@@ -43,10 +43,12 @@ PKGS="${PKGS:-
 }"
 
 mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
 cd "$(dirname "$0")/.."
 
 summary="$OUT/summary.txt"
 : > "$summary"
+failed=0
 
 for pkg in $PKGS; do
   name="$(echo "$pkg" | sed 's#^\./##; s#[/.]#_#g')"
@@ -60,6 +62,7 @@ for pkg in $PKGS; do
     echo "  FAILED (rc=$rc); see $OUT/${name}.txt"
     echo "### $pkg: FAILED" >>"$summary"
     tail -5 "$OUT/${name}.txt" | sed 's/^/    /'
+    failed=1
     continue
   fi
   echo "### $pkg" >>"$summary"
@@ -70,3 +73,4 @@ done
 echo
 echo "profiles + raw output in $OUT"
 echo "summary: $summary"
+exit $failed

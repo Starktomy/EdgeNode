@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	_ "net/http/pprof"
@@ -15,10 +17,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/TeaOSLab/EdgeCommon/pkg/rpc/pb"
+	"github.com/TeaOSLab/EdgeCommon/pkg/rpcauth"
 	"github.com/TeaOSLab/EdgeNode/internal/apps"
 	"github.com/TeaOSLab/EdgeNode/internal/configs"
 	teaconst "github.com/TeaOSLab/EdgeNode/internal/const"
 	"github.com/TeaOSLab/EdgeNode/internal/nodes"
+	"github.com/TeaOSLab/EdgeNode/internal/router"
+	"github.com/TeaOSLab/EdgeNode/internal/rpc"
 	"github.com/TeaOSLab/EdgeNode/internal/utils"
 	executils "github.com/TeaOSLab/EdgeNode/internal/utils/exec"
 	fsutils "github.com/TeaOSLab/EdgeNode/internal/utils/fs"
@@ -29,13 +35,14 @@ import (
 	"github.com/iwind/TeaGo/types"
 	"github.com/iwind/gosock/pkg/gosock"
 	"go.yaml.in/yaml/v3"
+	"google.golang.org/grpc/metadata"
 )
 
 func main() {
 	var app = apps.NewAppCmd().
 		Version(teaconst.Version).
 		Product(teaconst.ProductName).
-		Usage(teaconst.ProcessName + " [-v|start|stop|restart|status|quit|test|reload|service|daemon|config|pprof|top|accesslog|uninstall]").
+		Usage(teaconst.ProcessName + " [-v|start|stop|restart|status|quit|test|reload|service|daemon|config|enroll|pprof|top|accesslog|uninstall]").
 		Usage(teaconst.ProcessName + " [trackers|goman|conns|gc|bandwidth|disk|cache.garbage]").
 		Usage(teaconst.ProcessName + " [ip.drop|ip.reject|ip.remove|ip.close] IP")
 
@@ -61,7 +68,7 @@ func main() {
 
 		// stop
 		fmt.Println("Stopping ...")
-		_, _ = gosock.NewTmpSock(teaconst.ProcessName).SendTimeout(&gosock.Command{Code: "stop"}, 1*time.Second)
+		_, _ = gosock.NewTmpSock(teaconst.SockName).SendTimeout(&gosock.Command{Code: "stop"}, 1*time.Second)
 
 		// delete files
 		var exe, _ = os.Executable()
@@ -116,7 +123,7 @@ func main() {
 		}
 	})
 	app.On("reload", func() {
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{Code: "reload"})
 		if err != nil {
 			fmt.Println("[ERROR]" + err.Error())
@@ -141,7 +148,7 @@ func main() {
 		fmt.Println("done")
 	})
 	app.On("quit", func() {
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		_, err := sock.Send(&gosock.Command{Code: "quit"})
 		if err != nil {
 			fmt.Println("[ERROR]quit failed: " + err.Error())
@@ -177,7 +184,7 @@ func main() {
 		node.Start()
 	})
 	app.On("trackers", func() {
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{Code: "trackers"})
 		if err != nil {
 			fmt.Println("[ERROR]" + err.Error())
@@ -204,7 +211,7 @@ func main() {
 		}
 	})
 	app.On("goman", func() {
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{Code: "goman"})
 		if err != nil {
 			fmt.Println("[ERROR]" + err.Error())
@@ -218,7 +225,7 @@ func main() {
 		}
 	})
 	app.On("conns", func() {
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{Code: "conns"})
 		if err != nil {
 			fmt.Println("[ERROR]" + err.Error())
@@ -232,7 +239,7 @@ func main() {
 		}
 	})
 	app.On("gc", func() {
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{Code: "gc"})
 		if err != nil {
 			fmt.Println("[ERROR]" + err.Error())
@@ -271,7 +278,7 @@ func main() {
 		}
 
 		fmt.Println("drop ip '" + ip + "' for '" + types.String(timeoutSeconds) + "' seconds")
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{
 			Code: "dropIP",
 			Params: map[string]interface{}{
@@ -311,7 +318,7 @@ func main() {
 
 		fmt.Println("reject ip '" + ip + "' for '" + types.String(timeoutSeconds) + "' seconds")
 
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{
 			Code: "rejectIP",
 			Params: map[string]interface{}{
@@ -344,7 +351,7 @@ func main() {
 
 		fmt.Println("close ip '" + ip)
 
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{
 			Code: "closeIP",
 			Params: map[string]any{
@@ -374,7 +381,7 @@ func main() {
 			return
 		}
 
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{
 			Code: "removeIP",
 			Params: map[string]interface{}{
@@ -404,7 +411,7 @@ func main() {
 			}
 		}
 
-		var processSock = gosock.NewTmpSock(teaconst.ProcessName)
+		var processSock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := processSock.Send(&gosock.Command{
 			Code: "accesslog",
 		})
@@ -440,7 +447,7 @@ func main() {
 		}
 	})
 	app.On("bandwidth", func() {
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{Code: "bandwidth"})
 		if err != nil {
 			fmt.Println("[ERROR]" + err.Error())
@@ -500,7 +507,7 @@ func main() {
 		}()
 		time.Sleep(1 * time.Second)
 
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{
 			Code:   "cache.garbage",
 			Params: map[string]any{"delete": shouldDelete},
@@ -549,16 +556,8 @@ func main() {
 			return
 		}
 
-		// marshal again
-		configYAML, err := yaml.Marshal(config)
-		if err != nil {
-			fmt.Println("[ERROR]encode config failed: " + err.Error())
-			return
-		}
-
-		// api_node.yaml carries the node's RPC secret; keep it owner-only so
-		// other local users can neither read the credential nor tamper with it.
-		err = os.WriteFile(Tea.Root+"/configs/api_node.yaml", configYAML, 0600)
+		// api_node.yaml carries the node's RPC secret; write atomically with 0600 permissions.
+		err = config.WriteFile(Tea.ConfigFile(configs.ConfigFileName))
 		if err != nil {
 			fmt.Println("[ERROR]write config failed: " + err.Error())
 			return
@@ -566,8 +565,115 @@ func main() {
 
 		fmt.Println("success")
 	})
+	app.On("enroll", func() {
+		flagRole, _, rest := teaconst.SplitStartupFlags(os.Args[1:])
+		var subArgs []string
+		if len(rest) > 1 {
+			subArgs = rest[1:]
+		}
+		fs := flag.NewFlagSet("enroll", flag.ExitOnError)
+		apiURL := fs.String("api", os.Getenv("EDGE_API_RPC"), "EdgeAPI gRPC endpoint URL (e.g. https://api.example.com:8001)")
+		nodeName := fs.String("node", os.Getenv("EDGE_NODE_NAME"), "BGP inventory node name")
+		role := fs.String("role", flagRole, "node role (router or both)")
+		tok := fs.String("token", os.Getenv("EDGE_ENROLL_TOKEN"), "one-time enrollment token")
+		interval := fs.String("interval", "15s", "router telemetry report interval")
+		wgKey := fs.String("wg-key", Tea.ConfigFile("backbone.key"), "backbone WireGuard private key path")
+		mgmtKey := fs.String("mgmt-wg-key", Tea.ConfigFile("management.key"), "management WireGuard private key path")
+		demo := fs.Bool("demo", false, "enable demo BIRD output when birdc is absent")
+		_ = fs.Parse(subArgs)
+
+		if *role == "" {
+			if envRole := os.Getenv("EDGE_NODE_ROLE"); envRole != "" {
+				*role = envRole
+			} else {
+				*role = teaconst.RoleRouter
+			}
+		}
+		*role = teaconst.NormalizeRole(*role)
+		if *role == teaconst.RoleEdge {
+			log.Fatal("enroll requires --role=router or --role=both")
+		}
+		if *apiURL == "" || *nodeName == "" || *tok == "" {
+			log.Fatal("enroll requires --api, --node and --token (or EDGE_ENROLL_TOKEN)")
+		}
+
+		wgPub, err := router.EnsureWireGuardKey(*wgKey)
+		if err != nil {
+			log.Fatalf("backbone key: %v", err)
+		}
+		mgmtPub, err := router.EnsureWireGuardKey(*mgmtKey)
+		if err != nil {
+			log.Fatalf("management key: %v", err)
+		}
+
+		conn, err := rpc.DialEndpoint(*apiURL)
+		if err != nil {
+			log.Fatalf("dial api: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		// role=both enrolls the existing CDN node, proving it with that node's credentials.
+		var existingCfg *configs.APIConfig
+		if *role == teaconst.RoleBoth {
+			loaded, loadErr := configs.LoadAPIConfig()
+			if loadErr != nil {
+				log.Fatalf("role=both needs this host's EdgeNode api_node.yaml: %v", loadErr)
+			}
+			signedTok, signErr := rpcauth.Sign(loaded.Secret, loaded.NodeId, "node", 0)
+			if signErr != nil {
+				log.Fatalf("sign node credentials: %v", signErr)
+			}
+			existingCfg = loaded
+			ctx = metadata.AppendToOutgoingContext(ctx, "nodeId", loaded.NodeId, "token", signedTok)
+		}
+
+		resp, err := pb.NewRouterAgentServiceClient(conn).EnrollAgent(ctx, &pb.EnrollAgentRequest{
+			Token:                        *tok,
+			NodeName:                     *nodeName,
+			Role:                         *role,
+			WireguardPublicKey:           wgPub,
+			ManagementWireguardPublicKey: mgmtPub,
+		})
+		if err != nil {
+			log.Fatalf("enroll failed: %v", err)
+		}
+
+		// The control plane decides the role it enrolled; never write a role it did not grant.
+		if teaconst.NormalizeRole(resp.Role) != *role {
+			log.Fatalf("enroll failed: requested role %s but the control plane granted %q", *role, resp.Role)
+		}
+		cfg := &configs.APIConfig{
+			RPCEndpoints: []string{*apiURL},
+			NodeId:       resp.NodeId,
+			Secret:       resp.Secret,
+			Role:         *role,
+			Router: &configs.RouterConfig{
+				InventoryNode: *nodeName,
+				Interval:      *interval,
+				WGKeyFile:     *wgKey,
+				MgmtWGKeyFile: *mgmtKey,
+				Demo:          *demo,
+			},
+		}
+		if existingCfg != nil && resp.NodeId == existingCfg.NodeId && resp.Secret == "" {
+			cfg.RPCEndpoints = existingCfg.RPCEndpoints
+			cfg.RPCDisableUpdate = existingCfg.RPCDisableUpdate
+			cfg.Secret = existingCfg.Secret
+		}
+		if err := cfg.Init(); err != nil {
+			log.Fatalf("invalid enrolled config: %v", err)
+		}
+		if err := cfg.WriteFile(Tea.ConfigFile(configs.ConfigFileName)); err != nil {
+			log.Fatalf("write api_node.yaml: %v", err)
+		}
+		log.Printf("enrolled node %s (role=%s, nodeId=%s); config written to %s (0600)",
+			*nodeName, *role, cfg.NodeId, Tea.ConfigFile(configs.ConfigFileName))
+	})
 	app.On("top", func() {
-		var sock = gosock.NewTmpSock(teaconst.ProcessName)
+		var sock = gosock.NewTmpSock(teaconst.SockName)
 		reply, err := sock.Send(&gosock.Command{Code: "pid"})
 		if err != nil {
 			fmt.Println("[ERROR]not started yet")

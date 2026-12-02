@@ -41,18 +41,10 @@ import (
 )
 
 var webPThreads int32
-var webPMaxThreads int32 = 1
 var webPIgnoreURLSet = setutils.NewFixedSet(131072)
 
-func init() {
-	// Size the WebP transcoding concurrency cap from the scheduler's effective
-	// CPU budget, not host cores: inside a CPU-limited container runtime.NumCPU
-	// reports the whole machine and would admit several times more concurrent
-	// conversions than the quota, throttling every request. GOMAXPROCS(0) honors
-	// the cgroup quota and the node's MaxCPU setting.
-	webPMaxThreads = webPThreadBudget(runtime.GOMAXPROCS(0))
-}
-
+// webPThreadBudget sizes the WebP transcoding concurrency cap from the scheduler's
+// effective CPU budget, honoring cgroup quotas and dynamic configureMaxCPU changes.
 func webPThreadBudget(countCPU int) int32 {
 	var threads = int32(countCPU / 4)
 	if threads < 1 {
@@ -601,7 +593,7 @@ func (this *HTTPWriter) PrepareWebP(resp *http.Response, size int64) {
 		}
 
 		// 检查当前是否正在转换
-		if atomic.LoadInt32(&webPThreads) >= webPMaxThreads {
+		if atomic.LoadInt32(&webPThreads) >= webPThreadBudget(runtime.GOMAXPROCS(0)) {
 			return
 		}
 

@@ -71,8 +71,8 @@ jobs:
         path: |
           ~/.cache/go-build
           ~/go/pkg/mod
-        key: go-verify-${{ runner.os }}-${{ hashFiles('EdgeNode/go.sum', 'EdgeCommon/go.sum') }}
-        restore-keys: go-verify-${{ runner.os }}-
+        key: go-verify-1.27.4-${{ runner.os }}-${{ hashFiles('EdgeNode/go.sum', 'EdgeCommon/go.sum') }}
+        restore-keys: go-verify-1.27.4-${{ runner.os }}-
 
     - name: Download dependencies
       run: go mod download
@@ -83,13 +83,15 @@ jobs:
     - name: Compile tests and run security gates
       run: ./build/verify.sh security
 
-    # The gate above only compiles most tests; run the pure memory-budget sizing rules.
-    - name: Run memory budget tests
+    # The gate above only compiles most tests; run the pure memory/CPU budget and BFS tests with -race.
+    - name: Run budget & BFS tests
       run: |
-        go test -tags=community -count=1 -v \
-          -run '^Test(AdmitDecision|ResolveMaxInFlight|ParseAdmissionSize|BlockCacheBytes|MemTableBytes)$' \
+        set -o pipefail
+        go test -tags=community -race -count=1 -v \
+          -run '^Test(AdmitDecision|ResolveMaxInFlight|ParseAdmissionSize|AdmitRequest_ConcurrentRace|BlockCacheBytes|MemTableBytes|WebPThreadBudget|ConfigureMaxCPU)' \
           ./internal/nodes ./internal/utils/kvstore | tee "$RUNNER_TEMP/budget-tests.log"
-        test "$(grep -c '^--- PASS' "$RUNNER_TEMP/budget-tests.log")" -eq 5
+        test "$(grep -c '^--- PASS' "$RUNNER_TEMP/budget-tests.log")" -ge 5
+        go test -tags=community -race -count=1 ./internal/utils/bfs ./internal/utils/mem
 
     - name: Save Go caches
       if: github.event_name != 'pull_request' && steps.go-cache.outputs.cache-hit != 'true'

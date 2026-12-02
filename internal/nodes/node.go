@@ -35,6 +35,7 @@ import (
 	"github.com/TeaOSLab/EdgeNode/internal/iplibrary"
 	"github.com/TeaOSLab/EdgeNode/internal/metrics"
 	"github.com/TeaOSLab/EdgeNode/internal/remotelogs"
+	"github.com/TeaOSLab/EdgeNode/internal/router"
 	"github.com/TeaOSLab/EdgeNode/internal/rpc"
 	"github.com/TeaOSLab/EdgeNode/internal/stats"
 	"github.com/TeaOSLab/EdgeNode/internal/utils"
@@ -86,7 +87,7 @@ type Node struct {
 
 func NewNode() *Node {
 	nodeInstance = &Node{
-		sock:              gosock.NewTmpSock(teaconst.ProcessName),
+		sock:              gosock.NewTmpSock(teaconst.SockName),
 		oldMaxThreads:     -1,
 		oldMaxCPU:         -1,
 		updatingServerMap: map[int64]*serverconfigs.ServerConfig{},
@@ -132,6 +133,12 @@ func (this *Node) Start() {
 	err := this.listenSock()
 	if err != nil {
 		remotelogs.Error("NODE", err.Error())
+		return
+	}
+
+	// 纯路由角色：跳过全部 CDN 子系统，仅运行统一 gRPC 路由 Agent
+	if !teaconst.HasEdgeRole && teaconst.HasRouterRole {
+		this.startRouterOnly()
 		return
 	}
 
@@ -246,8 +253,41 @@ func (this *Node) Start() {
 		return
 	}
 
+	// 若同时承担路由角色，启动进程内路由遥测（复用本机 CDN 存活状态）
+	if teaconst.HasRouterRole {
+		apiCfg, cfgErr := configs.LoadAPIConfig()
+		rpcClient, rpcErr := rpc.SharedRPC()
+		if cfgErr == nil && rpcErr == nil {
+			goman.New(func() {
+				router.Run(context.Background(), rpcClient, apiCfg.Router, func() *bool {
+					healthy := currentNodeConfig() != nil && sharedListenerManager.HasActiveListeners()
+					return &healthy
+				})
+			})
+		} else {
+			remotelogs.Error("NODE", "start router role failed: api config or rpc unavailable")
+		}
+	}
+
 	// hold住进程
 	select {}
+}
+
+func (this *Node) startRouterOnly() {
+	apiCfg, err := configs.LoadAPIConfig()
+	if err != nil {
+		log.Println("[ROUTER]load api config failed:", err)
+		return
+	}
+	rpcClient, err := rpc.SharedRPC()
+	if err != nil {
+		log.Println("[ROUTER]init rpc client failed:", err)
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	log.Println("[ROUTER]starting router agent (edge-node role=router) ...")
+	router.Run(ctx, rpcClient, apiCfg.Router, nil)
 }
 
 // Daemon 实现守护进程
@@ -271,7 +311,15 @@ func (this *Node) Daemon() {
 				_ = os.Setenv("EdgeDaemon", "on")
 				_ = os.Setenv("EdgeBackground", "on")
 
-				var cmd = exec.Command(exe)
+				var forwardArgs []string
+				role, sock, _ := teaconst.SplitStartupFlags(os.Args[1:])
+				if role != "" {
+					forwardArgs = append(forwardArgs, "--role="+role)
+				}
+				if sock != "" {
+					forwardArgs = append(forwardArgs, "--sock="+sock)
+				}
+				var cmd = exec.Command(exe, forwardArgs...)
 				var buf = &bytes.Buffer{}
 				cmd.Stderr = buf
 				err = cmd.Start()
